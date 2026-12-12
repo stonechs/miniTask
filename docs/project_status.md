@@ -1,6 +1,6 @@
 # 项目状态
 
-日期：2026-11-23。发布版本 V1.1。目标平台 Windows x86/x64。
+日期：2026-12-11。正式发布版本 V1.1；当前工作树在 V1.1 基础上开发 CPU 与电池功率同图曲线，尚未发布新版本。目标平台 Windows x86/x64。
 
 统一发布脚本 `build/release-all.ps1` 一次构建四种交付文件：x86 普通版、x64 普通版、x86 Crinkler 版、x64 UPX 版。现有单架构调试构建仍由 `build/jscript/build.js` 提供。Crinkler x86 版需要 SSE4.2。
 
@@ -11,3 +11,7 @@ V1.0 初始构建：x86 普通版 12,800 B；x64 普通版 14,336 B；x86 Crinkl
 V1.1 验证通过：x86 普通版 12,800 B；x64 普通版 14,336 B；x86 Crinkler 版 5,113 B；x64 UPX 版 8,192 B。正式 x86 Crinkler 构建固定传入 `/HASHSIZE:1`（1 MiB），构建输出确认 `Hash size: 1 MB`。PE 架构检查正确，UPX 自检通过；Crinkler x86 后台启动后优先级为 High、工作集约 8.36 MiB，托盘窗口 PID 匹配并正常退出。构建有一条 `DefWindowProcW` forward RVA 警告，Crinkler 自动替换为 `NtdllDefWindowProc_W`，未影响构建和启动。
 
 发布说明：`docs/releases/V1.1.md`。V1.1 快照位于 `dist/V1.1/`，map/obj 位于其中的 `build-support/`；`dist/` 根目录不放构建产物。构建命令：`powershell -ExecutionPolicy Bypass -File build/release-all.ps1`。发布资产包含四种架构/压缩组合。
+
+2026-12-11 开发验证：历史波形增加电池端功率曲线，复用 CPU 时间轴并使用右侧瓦特刻度。通过 PowrProf 的 `CallNtPowerInformation(SystemBatteryState)` 读取，窗口隐藏时不查询电池状态；无有效数据时显示提示并保留 CPU 曲线。
+
+以 `powershell -ExecutionPolicy Bypass -File build/release-all.ps1 -Version V1.2-dev` 构建四种变体通过：x86 14,336 B、x64 16,384 B、x86 Crinkler 6,116 B、x64 UPX 8,704 B。x86/x64 PE 架构正确，未压缩版本导入 PowrProf 的 `CallNtPowerInformation`，UPX 自检通过。隔离运行检查通过：进程为 High 优先级，历史窗口可见并能重绘，私有内存约 1.85 MiB。当前验证机报告无电池，因此真实电池功率曲线数值尚未在带电池设备上验证。该功能尚未作为正式版本发布。

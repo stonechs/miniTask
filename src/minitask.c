@@ -5,6 +5,7 @@
 #include <windows.h>
 #include <shellapi.h>
 #include <tlhelp32.h>
+#include <powrprof.h>
 
 enum {
     SAMPLE_TIMER = 1,
@@ -25,9 +26,17 @@ typedef struct {
     ULONGLONG tick;
     unsigned value;
     BOOL valid;
+    LONG battery_mw;
+    BOOL battery_valid;
 } Sample;
 
+#ifdef MINITASK_VALIDATION_INSTANCE
+static const WCHAR class_name[] = L"miniTask.Tray.Validation";
+static const WCHAR history_class[] = L"miniTask.History.Validation";
+#else
 static const WCHAR class_name[] = L"miniTask.Tray";
+static const WCHAR history_class[] = L"miniTask.History";
+#endif
 static NOTIFYICONDATAW tray;
 static HICON icon;
 static BOOL tray_added;
@@ -42,7 +51,6 @@ static unsigned history_head, history_count;
 static unsigned low_load_count;
 static DWORD sample_period = SAMPLE_MS;
 static BOOL startup_enabled = TRUE;
-static const WCHAR history_class[] = L"miniTask.History";
 static const WCHAR startup_key[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 static const WCHAR startup_value[] = L"miniTask";
 static const WCHAR settings_key[] = L"Software\\miniTask";
@@ -205,12 +213,32 @@ static void update_tray(unsigned level)
     shown_high_load = high_load;
 }
 
-static void add_history(unsigned percent, BOOL valid)
+static BOOL sample_battery(LONG *power_mw)
+{
+    SYSTEM_BATTERY_STATE state;
+    LONG status = CallNtPowerInformation(SystemBatteryState, NULL, 0,
+                                          &state, sizeof(state));
+    if (status < 0 || !state.BatteryPresent)
+        return FALSE;
+
+    LONG rate = (LONG)state.Rate;
+    if (rate == -1 || (state.Charging && state.Discharging) ||
+        (state.Charging && rate <= 0) || (state.Discharging && rate >= 0) ||
+        (!state.Charging && !state.Discharging && rate != 0))
+        return FALSE;
+    *power_mw = rate;
+    return TRUE;
+}
+
+static void add_history(unsigned percent, BOOL valid, LONG battery_mw,
+                        BOOL battery_valid)
 {
     Sample *sample = &history[history_head];
     sample->tick = GetTickCount64();
     sample->value = percent;
     sample->valid = valid;
+    sample->battery_mw = battery_mw;
+    sample->battery_valid = battery_valid;
     history_head = (history_head + 1) % HISTORY_CAPACITY;
     if (history_count < HISTORY_CAPACITY)
         ++history_count;
@@ -244,12 +272,14 @@ static BOOL set_startup(BOOL enabled)
     return success;
 }
 
+#ifndef MINITASK_VALIDATION_INSTANCE
 static void load_startup(void)
 {
     DWORD value;
     startup_enabled = !read_setting(L"Startup", &value) || value != 0;
     set_startup(startup_enabled);
 }
+#endif
 
 static void flush_log(void)
 {
@@ -415,11 +445,52 @@ static LRESULT CALLBACK history_proc(HWND window, UINT message, WPARAM wparam, L
         RECT client;
         GetClientRect(window, &client);
         FillRect(dc, &client, (HBRUSH)(COLOR_WINDOW + 1));
-        const int left = 38, top = 12, right = 12, bottom = 26;
+        const int left = 38, top = 30, right = 42, bottom = 24;
         int width = client.right - left - right;
         int height = client.bottom - top - bottom;
+        ULONGLONG max_battery_mw = 10000;
+        BOOL has_battery_sample = FALSE;
+        ULONGLONG now = GetTickCount64();
+        unsigned first = (history_head + HISTORY_CAPACITY - history_count) % HISTORY_CAPACITY;
+        for (unsigned i = 0; i < history_count; ++i) {
+            Sample *sample = &history[(first + i) % HISTORY_CAPACITY];
+            if (!sample->battery_valid || now - sample->tick > HISTORY_SECONDS * 1000ULL)
+                continue;
+            has_battery_sample = TRUE;
+            ULONGLONG magnitude = sample->battery_mw < 0
+                ? (ULONGLONG)(-(long long)sample->battery_mw)
+                : (ULONGLONG)sample->battery_mw;
+            if (magnitude > max_battery_mw)
+                max_battery_mw = magnitude;
+        }
+        max_battery_mw = ((max_battery_mw + 9999) / 10000) * 10000;
+
+        HPEN cpu_legend = CreatePen(PS_SOLID, 2, RGB(32, 135, 76));
+        HGDIOBJ old_pen = SelectObject(dc, cpu_legend);
+        MoveToEx(dc, left, 14, NULL);
+        LineTo(dc, left + 18, 14);
+        DeleteObject(SelectObject(dc, old_pen));
+        SetTextColor(dc, RGB(32, 135, 76));
+        TextOutW(dc, left + 23, 7, L"CPU (%)", 7);
+        HPEN battery_legend = CreatePen(PS_SOLID, 2, RGB(40, 105, 190));
+        old_pen = SelectObject(dc, battery_legend);
+        MoveToEx(dc, left + 110, 14, NULL);
+        LineTo(dc, left + 128, 14);
+        DeleteObject(SelectObject(dc, old_pen));
+        SetTextColor(dc, RGB(40, 105, 190));
+        static const WCHAR battery_label[] = L"电池功率 (充电+ / 放电-)";
+        TextOutW(dc, left + 133, 7, battery_label,
+                 lstrlenW(battery_label));
+        if (!has_battery_sample) {
+            static const WCHAR unavailable_label[] = L"暂无电池功率数据";
+            SetTextColor(dc, RGB(110, 110, 110));
+            TextOutW(dc, client.right - right - 108, 7, unavailable_label,
+                     lstrlenW(unavailable_label));
+        }
+        SetTextColor(dc, GetSysColor(COLOR_WINDOWTEXT));
+
         HPEN grid = CreatePen(PS_SOLID, 1, RGB(220, 224, 228));
-        HGDIOBJ old_pen = SelectObject(dc, grid);
+        old_pen = SelectObject(dc, grid);
         for (int line = 0; line <= 4; ++line) {
             int y = top + height * line / 4;
             MoveToEx(dc, left, y, NULL);
@@ -427,14 +498,15 @@ static LRESULT CALLBACK history_proc(HWND window, UINT message, WPARAM wparam, L
             WCHAR label[8];
             wsprintfW(label, L"%d%%", 100 - line * 25);
             TextOutW(dc, 2, y - 7, label, lstrlenW(label));
+            wsprintfW(label, L"%dW", (int)((2 - line) * max_battery_mw / 2000));
+            TextOutW(dc, client.right - right + 3, y - 7, label, lstrlenW(label));
         }
         DeleteObject(SelectObject(dc, old_pen));
+
         HPEN trace = CreatePen(PS_SOLID, 2, RGB(32, 135, 76));
         old_pen = SelectObject(dc, trace);
         POINT points[HISTORY_CAPACITY];
         int count = 0;
-        ULONGLONG now = GetTickCount64();
-        unsigned first = (history_head + HISTORY_CAPACITY - history_count) % HISTORY_CAPACITY;
         for (unsigned i = 0; i < history_count; ++i) {
             Sample *sample = &history[(first + i) % HISTORY_CAPACITY];
             if (!sample->valid || now - sample->tick > HISTORY_SECONDS * 1000ULL) {
@@ -447,6 +519,29 @@ static LRESULT CALLBACK history_proc(HWND window, UINT message, WPARAM wparam, L
                 (int)((now - sample->tick) * (ULONGLONG)width /
                       (HISTORY_SECONDS * 1000ULL));
             points[count].y = top + height - (int)(sample->value * (ULONGLONG)height / 100);
+            ++count;
+        }
+        if (count > 1)
+            Polyline(dc, points, count);
+        DeleteObject(SelectObject(dc, old_pen));
+
+        trace = CreatePen(PS_SOLID, 2, RGB(40, 105, 190));
+        old_pen = SelectObject(dc, trace);
+        count = 0;
+        for (unsigned i = 0; i < history_count; ++i) {
+            Sample *sample = &history[(first + i) % HISTORY_CAPACITY];
+            if (!sample->battery_valid || now - sample->tick > HISTORY_SECONDS * 1000ULL) {
+                if (count > 1)
+                    Polyline(dc, points, count);
+                count = 0;
+                continue;
+            }
+            points[count].x = client.right - right -
+                (int)((now - sample->tick) * (ULONGLONG)width /
+                      (HISTORY_SECONDS * 1000ULL));
+            points[count].y = top + height / 2 -
+                (int)((long long)sample->battery_mw * height /
+                      (2LL * max_battery_mw));
             ++count;
         }
         if (count > 1)
@@ -471,8 +566,8 @@ static void toggle_history(void)
         return;
     }
     history_window = CreateWindowExW(WS_EX_TOOLWINDOW, history_class,
-        L"miniTask - 最近 60 秒 CPU", WS_OVERLAPPEDWINDOW & ~WS_MAXIMIZEBOX,
-        CW_USEDEFAULT, CW_USEDEFAULT, 380, 190, NULL, NULL,
+        L"miniTask - 最近 60 秒 CPU 与电池功率", WS_OVERLAPPEDWINDOW & ~WS_MAXIMIZEBOX,
+        CW_USEDEFAULT, CW_USEDEFAULT, 480, 250, NULL, NULL,
         GetModuleHandleW(NULL), NULL);
     if (history_window)
         ShowWindow(history_window, SW_SHOW);
@@ -480,6 +575,9 @@ static void toggle_history(void)
 
 static void sample_cpu(void)
 {
+    LONG battery_mw = 0;
+    BOOL battery_valid = history_window && IsWindowVisible(history_window) &&
+                         sample_battery(&battery_mw);
     FILETIME idle_time, kernel_time, user_time;
     if (!GetSystemTimes(&idle_time, &kernel_time, &user_time)) {
         has_baseline = FALSE;
@@ -496,7 +594,7 @@ static void sample_cpu(void)
     previous_total = total;
     previous_idle = idle;
     if (!valid) {
-        add_history(0, FALSE);
+        add_history(0, FALSE, battery_mw, battery_valid);
         return;
     }
 
@@ -516,7 +614,7 @@ static void sample_cpu(void)
     last_tick = now;
     ++sample_count;
 #endif
-    add_history(percent, TRUE);
+    add_history(percent, TRUE, battery_mw, battery_valid);
     update_tray((percent + 9) / 10);
 
     if (percent < 3) {
@@ -655,7 +753,11 @@ static LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam, LP
 
 static DWORD run(void)
 {
+#ifdef MINITASK_VALIDATION_INSTANCE
+    HANDLE instance_lock = CreateMutexW(NULL, FALSE, L"Local\\miniTask.Tray.Validation");
+#else
     HANDLE instance_lock = CreateMutexW(NULL, FALSE, L"Local\\miniTask.Tray");
+#endif
     if (!instance_lock)
         return 1;
     if (GetLastError() == ERROR_ALREADY_EXISTS) {
@@ -684,14 +786,16 @@ static DWORD run(void)
         goto done;
     if (!RegisterClassW(&history_cls))
         goto done;
-    load_startup();
+#ifndef MINITASK_VALIDATION_INSTANCE
     DWORD setting;
+    load_startup();
     set_rank(TRUE);
     if (!read_setting(L"LogDefaultV03", &setting)) {
         write_setting(L"Log", 1);
         write_setting(L"LogDefaultV03", 1);
     }
     log_enabled = read_setting(L"Log", &setting) && setting != 0 && open_log();
+#endif
     HWND window = CreateWindowExW(WS_EX_TOOLWINDOW, class_name, L"miniTask",
                                   WS_POPUP, 0, 0, 0, 0, NULL, NULL, instance, NULL);
     if (!window)

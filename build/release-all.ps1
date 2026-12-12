@@ -1,5 +1,5 @@
 param(
-    [string]$Version = 'V1.1',
+    [string]$Version = 'V1.2-dev',
     [string]$GccPath = 'gcc',
     [string]$ClangClPath = 'clang-cl',
     [string]$CrinklerPath = 'D:\2026work\smolnes_v1X\tools\crinkler\Win32\Crinkler.exe',
@@ -60,7 +60,7 @@ try {
         '-fno-stack-protector', '-nostdlib', '-mwindows',
         '-Wl,--gc-sections,-e,miniTaskStart', "-Wl,-Map,$x64Map", '-s',
         '-o', $x64Exe, $source,
-        '-lkernel32', '-luser32', '-lshell32', '-lgdi32', '-ladvapi32'
+        '-lkernel32', '-luser32', '-lshell32', '-lgdi32', '-ladvapi32', '-lpowrprof'
     )
 
     Invoke-Checked $clangCl @(
@@ -71,14 +71,15 @@ try {
         '--target=i686-pc-windows-msvc', '/O2', '/clang:-Oz', '/GS-', '/Zl', '/std:c11',
         "/Fe:$x86Exe", $source, '/link', '/NODEFAULTLIB', '/ENTRY:miniTaskStart',
         '/SUBSYSTEM:WINDOWS', "/LIBPATH:$sdkX86", "/LIBPATH:$msvcX86",
-        'kernel32.lib', 'user32.lib', 'shell32.lib', 'gdi32.lib', 'advapi32.lib', 'libcmt.lib'
+        'kernel32.lib', 'user32.lib', 'shell32.lib', 'gdi32.lib', 'advapi32.lib',
+        'powrprof.lib', 'libcmt.lib'
     )
 
     Invoke-Checked $crinkler @(
         "/OUT:$x86Crinkled", '/ENTRY:miniTaskStart', '/SUBSYSTEM:WINDOWS',
         '/NODEFAULTLIB', '/CRINKLER', '/COMPMODE:FAST', '/HASHSIZE:1', "/LIBPATH:$sdkX86",
         "/LIBPATH:$msvcX86", $x86Object, 'kernel32.lib', 'user32.lib',
-        'shell32.lib', 'gdi32.lib', 'advapi32.lib', 'libcmt.lib'
+        'shell32.lib', 'gdi32.lib', 'advapi32.lib', 'powrprof.lib', 'libcmt.lib'
     )
 
     Copy-Item -LiteralPath $x64Exe -Destination $x64Upx -Force
