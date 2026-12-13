@@ -127,8 +127,6 @@ static unsigned cpu_percent;
 static LONG battery_mw;
 static BOOL battery_valid;
 static ULONGLONG last_battery_sample_tick;
-static ULONGLONG battery_settle_until_tick;
-static BYTE ac_line_status = 0xff;
 
 static ULONGLONG file_time(FILETIME value)
 {
@@ -271,8 +269,7 @@ static BOOL tray_icon_hovered(void)
 static void refresh_battery_state(void)
 {
     ULONGLONG now = GetTickCount64();
-    battery_valid = now >= battery_settle_until_tick &&
-                    sample_battery(&battery_mw);
+    battery_valid = sample_battery(&battery_mw);
     if (!battery_valid)
         battery_mw = 0;
     last_battery_sample_tick = now;
@@ -770,17 +767,6 @@ static LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam, LP
             sample_cpu();
         return 0;
     case WM_POWERBROADCAST:
-        if (wparam == PBT_APMPOWERSTATUSCHANGE) {
-            SYSTEM_POWER_STATUS power_status;
-            if (GetSystemPowerStatus(&power_status) &&
-                power_status.ACLineStatus != 0xff) {
-                if (ac_line_status != 0xff &&
-                    power_status.ACLineStatus != ac_line_status)
-                    battery_settle_until_tick = GetTickCount64() + 3000;
-                ac_line_status = power_status.ACLineStatus;
-            }
-            return TRUE;
-        }
         if (wparam == PBT_APMSUSPEND || wparam == PBT_APMRESUMEAUTOMATIC) {
             has_baseline = FALSE;
 #ifdef MINITASK_DIAGNOSTICS
@@ -890,9 +876,6 @@ static DWORD run(void)
     tray.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP | NIF_SHOWTIP;
     tray.uCallbackMessage = TRAY_EVENT;
     lstrcpyW(tray.szTip, L"miniTask - CPU");
-    SYSTEM_POWER_STATUS initial_power_status;
-    if (GetSystemPowerStatus(&initial_power_status))
-        ac_line_status = initial_power_status.ACLineStatus;
     update_tray(0);
     sample_cpu();
     if (!SetCoalescableTimer(window, SAMPLE_TIMER, SAMPLE_MS, NULL, 20)) {
