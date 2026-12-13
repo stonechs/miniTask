@@ -7,6 +7,8 @@
 #include <tlhelp32.h>
 #include <powrprof.h>
 
+#define MINI_TASK_ICON_RESOURCE 101
+
 enum {
     SAMPLE_TIMER = 1,
     SAMPLE_MS = 500,
@@ -122,6 +124,9 @@ static ULONGLONG last_tick, sample_count;
 static DWORD interval_ms;
 #endif
 static unsigned cpu_percent;
+static LONG battery_mw;
+static BOOL battery_valid;
+static ULONGLONG last_battery_sample_tick;
 
 static ULONGLONG file_time(FILETIME value)
 {
@@ -178,10 +183,26 @@ static void update_tray(unsigned level)
 {
     BOOL high_load = cpu_percent > 85;
     WCHAR tip[128];
-    if (top_name[0])
+    if (battery_valid) {
+        unsigned long long magnitude = battery_mw < 0
+            ? (unsigned long long)(-(long long)battery_mw)
+            : (unsigned long long)battery_mw;
+        unsigned tenths_watt = (unsigned)((magnitude + 50) / 100);
+        const WCHAR *direction = battery_mw < 0 ? L"放电"
+                               : battery_mw > 0 ? L"充电" : L"电池";
+        if (top_name[0])
+            wsprintfW(tip, L"CPU %u%% | %s %u.%uW | %s %u%%",
+                      cpu_percent, direction, tenths_watt / 10,
+                      tenths_watt % 10, top_name, top_percent);
+        else
+            wsprintfW(tip, L"CPU %u%% | %s %u.%uW",
+                      cpu_percent, direction, tenths_watt / 10,
+                      tenths_watt % 10);
+    } else if (top_name[0]) {
         wsprintfW(tip, L"CPU %u%% | %s %u%%", cpu_percent, top_name, top_percent);
-    else
+    } else {
         wsprintfW(tip, L"CPU %u%% | 进程数据暂不可用", cpu_percent);
+    }
     lstrcpynW(tray.szTip, tip, sizeof(tray.szTip) / sizeof(tray.szTip[0]));
     tray.uFlags |= NIF_TIP;
 
@@ -228,6 +249,29 @@ static BOOL sample_battery(LONG *power_mw)
         return FALSE;
     *power_mw = rate;
     return TRUE;
+}
+
+static BOOL tray_icon_hovered(void)
+{
+    if (!tray_added)
+        return FALSE;
+    POINT cursor;
+    RECT icon_rect;
+    NOTIFYICONIDENTIFIER identifier = { 0 };
+    identifier.cbSize = sizeof(identifier);
+    identifier.hWnd = tray.hWnd;
+    identifier.uID = tray.uID;
+    return GetCursorPos(&cursor) &&
+           SUCCEEDED(Shell_NotifyIconGetRect(&identifier, &icon_rect)) &&
+           PtInRect(&icon_rect, cursor);
+}
+
+static void refresh_battery_state(void)
+{
+    battery_valid = sample_battery(&battery_mw);
+    if (!battery_valid)
+        battery_mw = 0;
+    last_battery_sample_tick = GetTickCount64();
 }
 
 static void add_history(unsigned percent, BOOL valid, LONG battery_mw,
@@ -303,7 +347,7 @@ static void flush_log(void)
                                    FILE_ATTRIBUTE_NORMAL, NULL);
             if (moved && log_file != INVALID_HANDLE_VALUE) {
                 static const char header[] =
-                    "time,cpu_percent,top_process,top_percent,peak_percent,peak_time,peak_process\r\n";
+                    "time,cpu_percent,battery_power_mw,battery_valid,top_process,top_percent,peak_percent,peak_time,peak_process\r\n";
                 WriteFile(log_file, header, sizeof(header) - 1, &written, NULL);
             }
         }
@@ -339,7 +383,7 @@ static BOOL open_log(void)
     lstrcatW(folder, L"\\miniTask");
     CreateDirectoryW(folder, NULL);
     lstrcpyW(log_path, folder);
-    lstrcatW(log_path, L"\\cpu-v2.csv");
+    lstrcatW(log_path, L"\\cpu-v3.csv");
     log_file = CreateFileW(log_path, FILE_APPEND_DATA, FILE_SHARE_READ, NULL,
                            OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
     if (log_file == INVALID_HANDLE_VALUE) {
@@ -349,7 +393,7 @@ static BOOL open_log(void)
     LARGE_INTEGER size;
     if (GetFileSizeEx(log_file, &size) && size.QuadPart == 0) {
         static const char header[] =
-            "time,cpu_percent,top_process,top_percent,peak_percent,peak_time,peak_process\r\n";
+            "time,cpu_percent,battery_power_mw,battery_valid,top_process,top_percent,peak_percent,peak_time,peak_process\r\n";
         DWORD written;
         WriteFile(log_file, header, sizeof(header) - 1, &written, NULL);
     }
@@ -363,11 +407,17 @@ static void append_log(unsigned percent)
     SYSTEMTIME time;
     GetLocalTime(&time);
     WCHAR line[320];
-    int chars = wsprintfW(line, L"%04u-%02u-%02u %02u:%02u:%02u.%03u,%u,%s,%u,%u,%04u-%02u-%02u %02u:%02u:%02u,%s\r\n",
+    WCHAR battery_text[16];
+    if (battery_valid)
+        wsprintfW(battery_text, L"%ld", battery_mw);
+    else
+        battery_text[0] = 0;
+    int chars = wsprintfW(line, L"%04u-%02u-%02u %02u:%02u:%02u.%03u,%u,%s,%u,%s,%u,%u,%04u-%02u-%02u %02u:%02u:%02u,%s\r\n",
         time.wYear, time.wMonth, time.wDay, time.wHour, time.wMinute,
-        time.wSecond, time.wMilliseconds, percent, top_name, top_percent,
-        peak_percent, peak_time.wYear, peak_time.wMonth, peak_time.wDay,
-        peak_time.wHour, peak_time.wMinute, peak_time.wSecond, peak_name);
+        time.wSecond, time.wMilliseconds, percent, battery_text, battery_valid,
+        top_name, top_percent, peak_percent, peak_time.wYear, peak_time.wMonth,
+        peak_time.wDay, peak_time.wHour, peak_time.wMinute, peak_time.wSecond,
+        peak_name);
     char encoded[640];
     int bytes = WideCharToMultiByte(CP_UTF8, 0, line, chars, encoded,
                                     sizeof(encoded), NULL, NULL);
@@ -577,9 +627,15 @@ static void toggle_history(void)
 
 static void sample_cpu(void)
 {
-    LONG battery_mw = 0;
-    BOOL battery_valid = history_window && IsWindowVisible(history_window) &&
-                         sample_battery(&battery_mw);
+    BOOL battery_needed = log_enabled ||
+                          (history_window && IsWindowVisible(history_window)) ||
+                          tray_icon_hovered();
+    if (battery_needed)
+        refresh_battery_state();
+    else {
+        battery_valid = FALSE;
+        battery_mw = 0;
+    }
     FILETIME idle_time, kernel_time, user_time;
     if (!GetSystemTimes(&idle_time, &kernel_time, &user_time)) {
         has_baseline = FALSE;
@@ -718,7 +774,13 @@ static LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam, LP
         }
         return TRUE;
     case TRAY_EVENT:
-        if (LOWORD(lparam) == WM_CONTEXTMENU) {
+        if (LOWORD(lparam) == WM_MOUSEMOVE) {
+            ULONGLONG now = GetTickCount64();
+            if (now - last_battery_sample_tick >= SAMPLE_MS) {
+                refresh_battery_state();
+                update_tray((cpu_percent + 9) / 10);
+            }
+        } else if (LOWORD(lparam) == WM_CONTEXTMENU) {
             POINT position;
             if (GetCursorPos(&position))
                 show_menu(window, position);
@@ -773,6 +835,10 @@ static DWORD run(void)
     WNDCLASSW cls = { 0, window_proc, 0, 0, instance, NULL, NULL, NULL, NULL, class_name };
     WNDCLASSW history_cls = { 0, history_proc, 0, 0, instance, NULL, NULL,
                               (HBRUSH)(COLOR_WINDOW + 1), NULL, history_class };
+    HICON app_icon = (HICON)LoadImageW(instance,
+        MAKEINTRESOURCEW(MINI_TASK_ICON_RESOURCE), IMAGE_ICON, 32, 32,
+        LR_DEFAULTCOLOR | LR_SHARED);
+    cls.hIcon = history_cls.hIcon = app_icon;
 
     if (!SetPriorityClass(GetCurrentProcess(), HIGH_PRIORITY_CLASS)) {
         error = L"Cannot set high process priority.";

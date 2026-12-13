@@ -44,10 +44,17 @@ $msvcToolset = Get-ChildItem -LiteralPath $msvcLibRoot -Directory |
     Sort-Object { [version]$_.Name } -Descending | Select-Object -First 1
 if (-not $msvcToolset) { throw 'MSVC x86 libraries were not found.' }
 $msvcX86 = Join-Path $msvcToolset.FullName 'lib\x86'
+$windowsKitBin = Join-Path (Join-Path (Split-Path $windowsKitLibRoot -Parent) 'bin') $windowsKit.Name
+$resourceCompiler = Join-Path $windowsKitBin 'x64\rc.exe'
+if (-not (Test-Path -LiteralPath $resourceCompiler)) { throw 'Windows SDK resource compiler was not found.' }
+$windres = Resolve-Tool 'windres'
 
 $source = Join-Path $root 'src\minitask.c'
+$iconSource = Join-Path $root 'resources\minitask.rc'
 $x64Exe = Join-Path $releaseDir 'miniTask-x64.exe'
 $x64Map = Join-Path $buildSupportDir 'miniTask-x64.map'
+$x64IconObject = Join-Path $buildSupportDir 'miniTask-icon-x64.o'
+$iconResource = Join-Path $buildSupportDir 'miniTask-icon.res'
 $x86Exe = Join-Path $releaseDir 'miniTask-x86.exe'
 $x86Object = Join-Path $buildSupportDir 'miniTask-x86-release.obj'
 $x86Crinkled = Join-Path $releaseDir 'miniTask-x86-crinkler.exe'
@@ -55,11 +62,14 @@ $x64Upx = Join-Path $releaseDir 'miniTask-x64-upx.exe'
 
 Push-Location $root
 try {
+    Invoke-Checked $windres @('-i', $iconSource, '-o', $x64IconObject, '-O', 'coff')
+    Invoke-Checked $resourceCompiler @('/nologo', '/fo', $iconResource, $iconSource)
+
     Invoke-Checked $gcc @(
         '-m64', '-std=c11', '-Os', '-Wall', '-Wextra', '-ffunction-sections',
         '-fno-stack-protector', '-nostdlib', '-mwindows',
         '-Wl,--gc-sections,-e,miniTaskStart', "-Wl,-Map,$x64Map", '-s',
-        '-o', $x64Exe, $source,
+        '-o', $x64Exe, $source, $x64IconObject,
         '-lkernel32', '-luser32', '-lshell32', '-lgdi32', '-ladvapi32', '-lpowrprof'
     )
 
@@ -72,7 +82,7 @@ try {
         "/Fe:$x86Exe", $source, '/link', '/NODEFAULTLIB', '/ENTRY:miniTaskStart',
         '/SUBSYSTEM:WINDOWS', "/LIBPATH:$sdkX86", "/LIBPATH:$msvcX86",
         'kernel32.lib', 'user32.lib', 'shell32.lib', 'gdi32.lib', 'advapi32.lib',
-        'powrprof.lib', 'libcmt.lib'
+        'powrprof.lib', 'libcmt.lib', $iconResource
     )
 
     Invoke-Checked $crinkler @(

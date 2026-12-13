@@ -1,6 +1,6 @@
 # 项目状态
 
-日期：2026-12-11。正式发布版本 V1.1；当前工作树在 V1.1 基础上开发 CPU 与电池功率同图曲线，尚未发布新版本。目标平台 Windows x86/x64。
+日期：2026-12-12。正式发布版本 V1.1；当前工作树在 V1.1 基础上开发 CPU 与电池功率同图曲线、托盘悬停功率信息和图标资源，尚未发布新版本。目标平台 Windows x86/x64。
 
 统一发布脚本 `build/release-all.ps1` 一次构建四种交付文件：x86 普通版、x64 普通版、x86 Crinkler 版、x64 UPX 版。现有单架构调试构建仍由 `build/jscript/build.js` 提供。Crinkler x86 版需要 SSE4.2。
 
@@ -17,3 +17,5 @@ V1.1 验证通过：x86 普通版 12,800 B；x64 普通版 14,336 B；x86 Crinkl
 以 `powershell -ExecutionPolicy Bypass -File build/release-all.ps1 -Version V1.2-dev` 构建四种变体通过：x86 14,336 B、x64 16,384 B、x86 Crinkler 6,084 B、x64 UPX 8,704 B。x86/x64 PE 架构正确，未压缩版本导入 PowrProf 的 `CallNtPowerInformation`，UPX 自检通过。隔离运行检查通过：进程为 High 优先级，历史窗口可见并能重绘，私有内存约 1.79 MiB。当前验证机报告无电池，因此真实电池功率曲线数值尚未在带电池设备上验证。该功能尚未作为正式版本发布。
 
 2026-12-12 修复放电曲线和负刻度异常：图表计算混用有符号与无符号 64 位数值，负功率被转换成巨大的无符号值。改为全程显式使用有符号 64 位运算。正负刻度及曲线坐标样本验证通过；四种构建和隔离 GUI 检查通过。实机放电数据仍待带电池设备确认。
+
+2026-12-12 开发中：托盘悬停提示在有有效电池读数时附加充/放电瓦数；日志开启时随 CPU 采样读取功率，日志关闭后只在历史图表显示或指针悬停托盘图标时读取。CSV 新版字段为 `battery_power_mw,battery_valid`，写入 `%LOCALAPPDATA%\miniTask\cpu-v3.csv`，旧 `cpu-v2.csv` 保留。新增 32×32、4-bit indexed PNG 并嵌入普通 x86、x64 和 x64 UPX 构建；Crinkler 不支持 PE 图标资源，故 x86 Crinkler 版本不含图标。当前 V1.2-dev 构建大小：x86 16,384 B、x64 17,920 B、x86 Crinkler 6,742 B、x64 UPX 9,728 B，均小于 20 KB。悬停功率的真实读数尚未在带电池设备验证（本机 `BatteryPresent=0`）。
