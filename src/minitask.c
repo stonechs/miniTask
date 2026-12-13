@@ -25,6 +25,7 @@ enum {
 };
 
 enum { HISTORY_CAPACITY = 128, HISTORY_SECONDS = 60 };
+enum { BATTERY_TRANSIENT_MS = 2000, BATTERY_TRANSIENT_LIMIT_MW = 200000 };
 
 typedef struct {
     ULONGLONG tick;
@@ -47,6 +48,7 @@ static BOOL tray_added;
 static BOOL shown_high_load;
 static UINT taskbar_created;
 static unsigned shown_level = 11;
+static unsigned shown_cpu_percent = 101;
 static ULONGLONG previous_total, previous_idle;
 static BOOL has_baseline;
 static HWND history_window;
@@ -120,6 +122,31 @@ static BOOL write_setting(const WCHAR *name, DWORD value)
     return result == ERROR_SUCCESS;
 }
 
+static BOOL read_history_placement(RECT *placement)
+{
+    HKEY key;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, settings_key, 0, KEY_QUERY_VALUE,
+                      &key) != ERROR_SUCCESS)
+        return FALSE;
+    DWORD type, size = sizeof(*placement);
+    LONG result = RegQueryValueExW(key, L"HistoryWindow", NULL, &type,
+                                   (BYTE *)placement, &size);
+    RegCloseKey(key);
+    return result == ERROR_SUCCESS && type == REG_BINARY &&
+           size == sizeof(*placement);
+}
+
+static void save_history_placement(const RECT *placement)
+{
+    HKEY key;
+    if (RegCreateKeyExW(HKEY_CURRENT_USER, settings_key, 0, NULL, 0,
+                        KEY_SET_VALUE, NULL, &key, NULL) != ERROR_SUCCESS)
+        return;
+    RegSetValueExW(key, L"HistoryWindow", 0, REG_BINARY,
+                   (const BYTE *)placement, sizeof(*placement));
+    RegCloseKey(key);
+}
+
 #ifdef MINITASK_DIAGNOSTICS
 /* Read-only messages used by the external measurement script. */
 static ULONGLONG last_tick, sample_count;
@@ -127,8 +154,41 @@ static DWORD interval_ms;
 #endif
 static unsigned cpu_percent;
 static LONG battery_mw;
+static LONG last_normal_battery_mw;
 static BOOL battery_valid;
+static BOOL has_normal_battery_sample;
 static ULONGLONG last_battery_sample_tick;
+static ULONGLONG battery_transient_until;
+static ULONGLONG battery_spike_tick;
+static BYTE last_ac_line_status = 0xff;
+static BOOL battery_spike_pending;
+
+static void draw_cpu_digit(DWORD *pixels, unsigned x, unsigned y, unsigned digit)
+{
+    static const BYTE glyphs[10][5] = {
+        { 7, 5, 5, 5, 7 }, { 2, 6, 2, 2, 7 },
+        { 7, 1, 7, 4, 7 }, { 7, 1, 7, 1, 7 },
+        { 5, 5, 7, 1, 1 }, { 7, 4, 7, 1, 7 },
+        { 7, 4, 7, 5, 7 }, { 7, 1, 2, 2, 2 },
+        { 7, 5, 7, 5, 7 }, { 7, 5, 7, 1, 7 }
+    };
+    for (unsigned row = 0; row < 5; ++row) {
+        for (unsigned column = 0; column < 3; ++column) {
+            if (glyphs[digit][row] & (4u >> column)) {
+                unsigned px = x + column;
+                unsigned py = y + row;
+                if (px + 1 < ICON_SIZE && py + 1 < ICON_SIZE)
+                    pixels[(py + 1) * ICON_SIZE + px + 1] = 0xff101010u;
+            }
+        }
+    }
+    for (unsigned row = 0; row < 5; ++row) {
+        for (unsigned column = 0; column < 3; ++column) {
+            if (glyphs[digit][row] & (4u >> column))
+                pixels[(y + row) * ICON_SIZE + x + column] = 0xffffffffu;
+        }
+    }
+}
 
 static ULONGLONG file_time(FILETIME value)
 {
@@ -170,6 +230,15 @@ static HICON make_icon(unsigned level)
         }
     }
 
+    unsigned digits = cpu_percent >= 100 ? 3 : cpu_percent >= 10 ? 2 : 1;
+    unsigned first_x = (ICON_SIZE - (digits * 4 - 1)) / 2;
+    unsigned divisor = digits == 3 ? 100 : digits == 2 ? 10 : 1;
+    for (unsigned i = 0; i < digits; ++i) {
+        draw_cpu_digit(pixels, first_x + i * 4, 3,
+                       (cpu_percent / divisor) % 10);
+        divisor /= 10;
+    }
+
     HBITMAP mask = CreateBitmap(ICON_SIZE, ICON_SIZE, 1, 1, opaque_mask);
     HICON result = NULL;
     if (mask) {
@@ -209,7 +278,8 @@ static void update_tray(unsigned level)
     tray.uFlags |= NIF_TIP;
 
     HICON next = icon;
-    if (!icon || level != shown_level || high_load != shown_high_load) {
+    if (!icon || level != shown_level || high_load != shown_high_load ||
+        cpu_percent != shown_cpu_percent) {
         next = make_icon(level);
         if (!next)
             return;
@@ -233,6 +303,7 @@ static void update_tray(unsigned level)
         DestroyIcon(icon);
     icon = next;
     shown_level = level;
+    shown_cpu_percent = cpu_percent;
     shown_high_load = high_load;
 }
 
@@ -372,12 +443,6 @@ static BOOL sample_battery(LONG *power_mw)
             refresh_devices = TRUE;
             continue;
         }
-        BOOL charging = (status.PowerState & BATTERY_CHARGING) != 0;
-        BOOL discharging = (status.PowerState & BATTERY_DISCHARGING) != 0;
-        if ((charging && (discharging || status.Rate <= 0)) ||
-            (discharging && status.Rate >= 0) ||
-            (!charging && !discharging && status.Rate != 0))
-            continue;
         total_rate += status.Rate;
         ++valid_count;
     }
@@ -407,10 +472,53 @@ static BOOL tray_icon_hovered(void)
            PtInRect(&icon_rect, cursor);
 }
 
+static void observe_ac_line(ULONGLONG now)
+{
+    SYSTEM_POWER_STATUS power_status;
+    if (GetSystemPowerStatus(&power_status) && power_status.ACLineStatus <= 1) {
+        if (last_ac_line_status <= 1 &&
+            power_status.ACLineStatus != last_ac_line_status) {
+            battery_transient_until = now + BATTERY_TRANSIENT_MS;
+            battery_spike_pending = TRUE;
+            battery_spike_tick = now;
+        }
+        last_ac_line_status = power_status.ACLineStatus;
+    }
+}
+
 static void refresh_battery_state(void)
 {
     ULONGLONG now = GetTickCount64();
+    observe_ac_line(now);
     battery_valid = sample_battery(&battery_mw);
+    now = GetTickCount64();
+    observe_ac_line(now);
+    if (battery_valid) {
+        LONG sampled_mw = battery_mw;
+        LONGLONG magnitude = sampled_mw < 0
+            ? -(LONGLONG)sampled_mw : (LONGLONG)sampled_mw;
+        if (magnitude > BATTERY_TRANSIENT_LIMIT_MW) {
+            if (now < battery_transient_until ||
+                (battery_spike_pending &&
+                 now - battery_spike_tick < BATTERY_TRANSIENT_MS)) {
+                battery_mw = last_normal_battery_mw;
+                battery_valid = has_normal_battery_sample;
+            } else if (!battery_spike_pending) {
+                battery_spike_pending = TRUE;
+                battery_spike_tick = now;
+                battery_mw = last_normal_battery_mw;
+                battery_valid = has_normal_battery_sample;
+            } else {
+                battery_spike_pending = FALSE;
+                last_normal_battery_mw = sampled_mw;
+                has_normal_battery_sample = TRUE;
+            }
+        } else {
+            battery_spike_pending = FALSE;
+            last_normal_battery_mw = sampled_mw;
+            has_normal_battery_sample = TRUE;
+        }
+    }
     if (!battery_valid)
         battery_mw = 0;
     last_battery_sample_tick = now;
@@ -631,24 +739,38 @@ static void sample_processes(ULONGLONG system_elapsed)
 
 static LRESULT CALLBACK history_proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
 {
+    if (message == WM_GETMINMAXINFO) {
+        MINMAXINFO *limits = (MINMAXINFO *)lparam;
+        limits->ptMinTrackSize.x = 400;
+        limits->ptMinTrackSize.y = 230;
+        return 0;
+    }
+    if (message == WM_EXITSIZEMOVE || message == WM_CLOSE ||
+        message == WM_DESTROY) {
+        RECT placement;
+        if (GetWindowRect(window, &placement))
+            save_history_placement(&placement);
+        if (message == WM_CLOSE) {
+            ShowWindow(window, SW_HIDE);
+            return 0;
+        }
+    }
     if (message == WM_PAINT) {
         PAINTSTRUCT paint;
         HDC dc = BeginPaint(window, &paint);
         RECT client;
         GetClientRect(window, &client);
         FillRect(dc, &client, (HBRUSH)(COLOR_WINDOW + 1));
-        const int left = 38, top = 30, right = 42, bottom = 24;
+        const int left = 38, top = 50, right = 42, bottom = 24;
         int width = client.right - left - right;
         int height = client.bottom - top - bottom;
         ULONGLONG max_battery_mw = 10000;
-        BOOL has_battery_sample = FALSE;
         ULONGLONG now = GetTickCount64();
         unsigned first = (history_head + HISTORY_CAPACITY - history_count) % HISTORY_CAPACITY;
         for (unsigned i = 0; i < history_count; ++i) {
             Sample *sample = &history[(first + i) % HISTORY_CAPACITY];
             if (!sample->battery_valid || now - sample->tick > HISTORY_SECONDS * 1000ULL)
                 continue;
-            has_battery_sample = TRUE;
             ULONGLONG magnitude = sample->battery_mw < 0
                 ? (ULONGLONG)(-(long long)sample->battery_mw)
                 : (ULONGLONG)sample->battery_mw;
@@ -657,28 +779,41 @@ static LRESULT CALLBACK history_proc(HWND window, UINT message, WPARAM wparam, L
         }
         max_battery_mw = ((max_battery_mw + 9999) / 10000) * 10000;
 
+        WCHAR live_cpu[32];
+        wsprintfW(live_cpu, L"CPU %u%%", cpu_percent);
+        SetTextColor(dc, RGB(32, 135, 76));
+        TextOutW(dc, left, 5, live_cpu, lstrlenW(live_cpu));
+        WCHAR live_battery[48];
+        if (battery_valid) {
+            ULONGLONG magnitude = battery_mw < 0
+                ? (ULONGLONG)(-(long long)battery_mw)
+                : (ULONGLONG)battery_mw;
+            unsigned tenths_watt = (unsigned)((magnitude + 50) / 100);
+            const WCHAR *sign = battery_mw < 0 ? L"-" : L"+";
+            wsprintfW(live_battery, L"电池 %s%u.%uW", sign,
+                      tenths_watt / 10, tenths_watt % 10);
+        } else {
+            lstrcpyW(live_battery, L"电池 暂无读数");
+        }
+        SetTextColor(dc, RGB(40, 105, 190));
+        TextOutW(dc, left + 120, 5, live_battery, lstrlenW(live_battery));
+
         HPEN cpu_legend = CreatePen(PS_SOLID, 2, RGB(32, 135, 76));
         HGDIOBJ old_pen = SelectObject(dc, cpu_legend);
-        MoveToEx(dc, left, 14, NULL);
-        LineTo(dc, left + 18, 14);
+        MoveToEx(dc, left, 36, NULL);
+        LineTo(dc, left + 18, 36);
         DeleteObject(SelectObject(dc, old_pen));
         SetTextColor(dc, RGB(32, 135, 76));
-        TextOutW(dc, left + 23, 7, L"CPU (%)", 7);
+        TextOutW(dc, left + 23, 29, L"CPU (%)", 7);
         HPEN battery_legend = CreatePen(PS_SOLID, 2, RGB(40, 105, 190));
         old_pen = SelectObject(dc, battery_legend);
-        MoveToEx(dc, left + 110, 14, NULL);
-        LineTo(dc, left + 128, 14);
+        MoveToEx(dc, left + 110, 36, NULL);
+        LineTo(dc, left + 128, 36);
         DeleteObject(SelectObject(dc, old_pen));
         SetTextColor(dc, RGB(40, 105, 190));
         static const WCHAR battery_label[] = L"电池功率 (充电+ / 放电-)";
-        TextOutW(dc, left + 133, 7, battery_label,
+        TextOutW(dc, left + 133, 29, battery_label,
                  lstrlenW(battery_label));
-        if (!has_battery_sample) {
-            static const WCHAR unavailable_label[] = L"暂无电池功率数据";
-            SetTextColor(dc, RGB(110, 110, 110));
-            TextOutW(dc, client.right - right - 108, 7, unavailable_label,
-                     lstrlenW(unavailable_label));
-        }
         SetTextColor(dc, GetSysColor(COLOR_WINDOWTEXT));
 
         HPEN grid = CreatePen(PS_SOLID, 1, RGB(220, 224, 228));
@@ -759,12 +894,37 @@ static void toggle_history(void)
             SetForegroundWindow(history_window);
         return;
     }
-    history_window = CreateWindowExW(WS_EX_TOOLWINDOW, history_class,
+    RECT placement = { 0 };
+    BOOL saved = read_history_placement(&placement);
+    LONG width = placement.right - placement.left;
+    LONG height = placement.bottom - placement.top;
+    saved = saved && width >= 400 && width <= 8192 &&
+            height >= 230 && height <= 8192 &&
+            MonitorFromRect(&placement, MONITOR_DEFAULTTONULL) != NULL;
+    if (!saved) {
+        RECT work;
+        if (!SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0)) {
+            work.left = 0;
+            work.top = 0;
+            work.right = GetSystemMetrics(SM_CXSCREEN);
+            work.bottom = GetSystemMetrics(SM_CYSCREEN);
+        }
+        width = 480;
+        height = 270;
+        placement.left = work.right - (LONG)width - 8;
+        placement.top = work.top + 8;
+        placement.right = placement.left + (LONG)width;
+        placement.bottom = placement.top + (LONG)height;
+    }
+    history_window = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_LAYERED, history_class,
         L"miniTask - 最近 60 秒 CPU 与电池功率", WS_OVERLAPPEDWINDOW & ~WS_MAXIMIZEBOX,
-        CW_USEDEFAULT, CW_USEDEFAULT, 480, 250, NULL, NULL,
+        placement.left, placement.top,
+        placement.right - placement.left, placement.bottom - placement.top, NULL, NULL,
         GetModuleHandleW(NULL), NULL);
-    if (history_window)
+    if (history_window) {
+        SetLayeredWindowAttributes(history_window, 0, 220, LWA_ALPHA);
         ShowWindow(history_window, SW_SHOW);
+    }
 }
 
 static void sample_cpu(void)

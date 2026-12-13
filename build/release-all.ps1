@@ -66,7 +66,8 @@ try {
     Invoke-Checked $resourceCompiler @('/nologo', '/fo', $iconResource, $iconSource)
 
     Invoke-Checked $gcc @(
-        '-m64', '-std=c11', '-Os', '-Wall', '-Wextra', '-ffunction-sections',
+        '-m64', '-std=c11', '-Os', '-fno-unwind-tables',
+        '-fno-asynchronous-unwind-tables', '-Wall', '-Wextra', '-ffunction-sections',
         '-fno-stack-protector', '-nostdlib', '-mwindows',
         '-Wl,--gc-sections,-e,miniTaskStart', "-Wl,-Map,$x64Map", '-s',
         '-o', $x64Exe, $source, $x64IconObject,
