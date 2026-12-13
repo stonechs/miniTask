@@ -291,10 +291,11 @@ static void enumerate_battery_devices(void)
         if (handle == INVALID_HANDLE_VALUE)
             continue;
 
-        BATTERY_WAIT_STATUS wait = { 0 };
+        ULONG timeout = 0;
         ULONG tag = BATTERY_TAG_INVALID;
         DWORD returned = 0;
-        if (!DeviceIoControl(handle, IOCTL_BATTERY_QUERY_TAG, &wait, sizeof(wait),
+        if (!DeviceIoControl(handle, IOCTL_BATTERY_QUERY_TAG,
+                             &timeout, sizeof(timeout),
                              &tag, sizeof(tag), &returned, NULL) ||
             tag == BATTERY_TAG_INVALID) {
             CloseHandle(handle);
@@ -332,11 +333,11 @@ static BOOL sample_battery(LONG *power_mw)
     BOOL refresh_devices = FALSE;
     for (unsigned i = 0; i < battery_device_count; ++i) {
         BatteryDevice *device = &battery_devices[i];
-        BATTERY_WAIT_STATUS wait = { 0 };
+        ULONG timeout = 0;
         ULONG tag = BATTERY_TAG_INVALID;
         DWORD returned = 0;
         if (!DeviceIoControl(device->handle, IOCTL_BATTERY_QUERY_TAG,
-                             &wait, sizeof(wait), &tag, sizeof(tag),
+                             &timeout, sizeof(timeout), &tag, sizeof(tag),
                              &returned, NULL) || tag == BATTERY_TAG_INVALID) {
             refresh_devices = TRUE;
             continue;
@@ -360,6 +361,7 @@ static BOOL sample_battery(LONG *power_mw)
         if (device->rate_is_relative)
             continue;
 
+        BATTERY_WAIT_STATUS wait = { 0 };
         wait.BatteryTag = device->tag;
         wait.Timeout = 0;
         BATTERY_STATUS status;
