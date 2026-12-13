@@ -18,4 +18,6 @@ V1.1 验证通过：x86 普通版 12,800 B；x64 普通版 14,336 B；x86 Crinkl
 
 2026-12-12 修复放电曲线和负刻度异常：图表计算混用有符号与无符号 64 位数值，负功率被转换成巨大的无符号值。改为全程显式使用有符号 64 位运算。正负刻度及曲线坐标样本验证通过；四种构建和隔离 GUI 检查通过。实机放电数据仍待带电池设备确认。
 
-2026-12-12 开发中：托盘悬停提示在有有效电池读数时附加充/放电瓦数；日志开启时随 CPU 采样读取功率，日志关闭后只在历史图表显示或指针悬停托盘图标时读取。CSV 新版字段为 `battery_power_mw,battery_valid`，写入 `%LOCALAPPDATA%\miniTask\cpu-v3.csv`，旧 `cpu-v2.csv` 保留。新增 32×32、4-bit indexed PNG 并嵌入普通 x86、x64 和 x64 UPX 构建；Crinkler 不支持 PE 图标资源，故 x86 Crinkler 版本不含图标。当前 V1.2-dev 构建大小：x86 16,384 B、x64 17,920 B、x86 Crinkler 6,742 B、x64 UPX 9,728 B，均小于 20 KB。悬停功率的真实读数尚未在带电池设备验证（本机 `BatteryPresent=0`）。
+2026-12-12 开发中：托盘悬停提示在有有效电池读数时附加充/放电瓦数；日志开启时随 CPU 采样读取功率，日志关闭后只在历史图表显示或指针悬停托盘图标时读取。CSV 新版字段为 `battery_power_mw,battery_valid`，写入 `%LOCALAPPDATA%\miniTask\cpu-v3.csv`，旧 `cpu-v2.csv` 保留。新增 32×32、4-bit indexed PNG 并嵌入普通 x86、x64 和 x64 UPX 构建；Crinkler 不支持 PE 图标资源，故 x86 Crinkler 版本不含图标。V1.2-dev 初始构建大小：x86 16,384 B、x64 17,920 B、x86 Crinkler 6,742 B、x64 UPX 9,728 B，均小于 20 KB。悬停功率的真实读数尚未在带电池设备验证（本机 `BatteryPresent=0`）。
+
+2026-12-12 修正 AC 插拔时电池速率瞬态：检测电源供电状态改变后，3 秒内将电池功率标记为无效，防止约 ±750 W 瞬态值显示或写入日志。x86 16,896 B、x64 17,920 B、x86 Crinkler 6,737 B、x64 UPX 9,728 B，均小于 20 KB，UPX 自检通过；本机无电池，尚未实机验证该瞬态。
