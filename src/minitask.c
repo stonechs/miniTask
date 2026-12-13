@@ -498,7 +498,9 @@ static LRESULT CALLBACK history_proc(HWND window, UINT message, WPARAM wparam, L
             WCHAR label[8];
             wsprintfW(label, L"%d%%", 100 - line * 25);
             TextOutW(dc, 2, y - 7, label, lstrlenW(label));
-            wsprintfW(label, L"%dW", (int)((2 - line) * max_battery_mw / 2000));
+            long long battery_tick_mw = (long long)(2 - line) *
+                                         (long long)max_battery_mw / 2000LL;
+            wsprintfW(label, L"%dW", (int)battery_tick_mw);
             TextOutW(dc, client.right - right + 3, y - 7, label, lstrlenW(label));
         }
         DeleteObject(SelectObject(dc, old_pen));
@@ -541,7 +543,7 @@ static LRESULT CALLBACK history_proc(HWND window, UINT message, WPARAM wparam, L
                       (HISTORY_SECONDS * 1000ULL));
             points[count].y = top + height / 2 -
                 (int)((long long)sample->battery_mw * height /
-                      (2LL * max_battery_mw));
+                      (2LL * (long long)max_battery_mw));
             ++count;
         }
         if (count > 1)

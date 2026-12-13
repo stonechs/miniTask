@@ -14,4 +14,6 @@ V1.1 验证通过：x86 普通版 12,800 B；x64 普通版 14,336 B；x86 Crinkl
 
 2026-12-11 开发验证：历史波形增加电池端功率曲线，复用 CPU 时间轴并使用右侧瓦特刻度。通过 PowrProf 的 `CallNtPowerInformation(SystemBatteryState)` 读取，窗口隐藏时不查询电池状态；无有效数据时显示提示并保留 CPU 曲线。
 
-以 `powershell -ExecutionPolicy Bypass -File build/release-all.ps1 -Version V1.2-dev` 构建四种变体通过：x86 14,336 B、x64 16,384 B、x86 Crinkler 6,116 B、x64 UPX 8,704 B。x86/x64 PE 架构正确，未压缩版本导入 PowrProf 的 `CallNtPowerInformation`，UPX 自检通过。隔离运行检查通过：进程为 High 优先级，历史窗口可见并能重绘，私有内存约 1.85 MiB。当前验证机报告无电池，因此真实电池功率曲线数值尚未在带电池设备上验证。该功能尚未作为正式版本发布。
+以 `powershell -ExecutionPolicy Bypass -File build/release-all.ps1 -Version V1.2-dev` 构建四种变体通过：x86 14,336 B、x64 16,384 B、x86 Crinkler 6,084 B、x64 UPX 8,704 B。x86/x64 PE 架构正确，未压缩版本导入 PowrProf 的 `CallNtPowerInformation`，UPX 自检通过。隔离运行检查通过：进程为 High 优先级，历史窗口可见并能重绘，私有内存约 1.79 MiB。当前验证机报告无电池，因此真实电池功率曲线数值尚未在带电池设备上验证。该功能尚未作为正式版本发布。
+
+2026-12-12 修复放电曲线和负刻度异常：图表计算混用有符号与无符号 64 位数值，负功率被转换成巨大的无符号值。改为全程显式使用有符号 64 位运算。正负刻度及曲线坐标样本验证通过；四种构建和隔离 GUI 检查通过。实机放电数据仍待带电池设备确认。
