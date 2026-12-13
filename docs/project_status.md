@@ -1,6 +1,6 @@
 # 项目状态
 
-日期：2026-12-13。正式发布版本 V1.1；V1.2 源码、发布说明、四个二进制和 SHA-256 清单已在本地准备，GitHub 推送与 Release 发布待完成。目标平台 Windows x86/x64。
+日期：2026-12-13。正式发布版本 V1.2；目标平台 Windows x86/x64。V1.2 源码、标签、GitHub Release 和四种二进制资产均已发布。
 
 统一发布脚本 `build/release-all.ps1` 一次构建四种交付文件：x86 普通版、x64 普通版、x86 Crinkler 版、x64 UPX 版。现有单架构调试构建仍由 `build/jscript/build.js` 提供。Crinkler x86 版需要 SSE4.2。
 
@@ -34,4 +34,4 @@ V1.1 验证通过：x86 普通版 12,800 B；x64 普通版 14,336 B；x86 Crinkl
 
 2026-12-13 电池瞬态逻辑修正：AC 状态在电池采样前后都检查；超过 ±200 W 的读数最多过滤 2 秒，并用最近正常读数替代显示、绘图和记录；读数恢复正常时立即显示新值，持续高读数 2 秒后放行。最新构建：x86 19,456 B、x64 19,456 B、x86 Crinkler 8,164 B、x64 UPX 10,752 B。
 
-V1.2 发布准备：整理托盘 CPU 数值、历史波形当前读数、半透明且可记忆位置/大小的波形窗口、电池类 IOCTL 与插拔异常值处理。正式目录为 `dist/V1.2/`；四个构建按最新发布构建复核后更新此状态。
+2026-12-13 发布 V1.2：提交 `05b594f`，标签 `V1.2`；GitHub Release https://github.com/stonechs/miniTask/releases/tag/V1.2。发布包含 x86、x64、x86 Crinkler、x64 UPX 四个 EXE 和 SHA-256 清单；远端资产大小及 GitHub SHA-256 digest 与本地 `dist/V1.2/` 匹配。
