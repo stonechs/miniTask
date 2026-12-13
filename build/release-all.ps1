@@ -70,7 +70,7 @@ try {
         '-fno-stack-protector', '-nostdlib', '-mwindows',
         '-Wl,--gc-sections,-e,miniTaskStart', "-Wl,-Map,$x64Map", '-s',
         '-o', $x64Exe, $source, $x64IconObject,
-        '-lkernel32', '-luser32', '-lshell32', '-lgdi32', '-ladvapi32', '-lpowrprof'
+        '-lkernel32', '-luser32', '-lshell32', '-lgdi32', '-ladvapi32', '-lsetupapi'
     )
 
     Invoke-Checked $clangCl @(
@@ -82,14 +82,14 @@ try {
         "/Fe:$x86Exe", $source, '/link', '/NODEFAULTLIB', '/ENTRY:miniTaskStart',
         '/SUBSYSTEM:WINDOWS', "/LIBPATH:$sdkX86", "/LIBPATH:$msvcX86",
         'kernel32.lib', 'user32.lib', 'shell32.lib', 'gdi32.lib', 'advapi32.lib',
-        'powrprof.lib', 'libcmt.lib', $iconResource
+        'setupapi.lib', 'libcmt.lib', $iconResource
     )
 
     Invoke-Checked $crinkler @(
         "/OUT:$x86Crinkled", '/ENTRY:miniTaskStart', '/SUBSYSTEM:WINDOWS',
         '/NODEFAULTLIB', '/CRINKLER', '/COMPMODE:FAST', '/HASHSIZE:1', "/LIBPATH:$sdkX86",
         "/LIBPATH:$msvcX86", $x86Object, 'kernel32.lib', 'user32.lib',
-        'shell32.lib', 'gdi32.lib', 'advapi32.lib', 'powrprof.lib', 'libcmt.lib'
+        'shell32.lib', 'gdi32.lib', 'advapi32.lib', 'setupapi.lib', 'libcmt.lib'
     )
 
     Copy-Item -LiteralPath $x64Exe -Destination $x64Upx -Force

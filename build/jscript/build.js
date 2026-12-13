@@ -35,7 +35,7 @@ var flags = "-m64 -std=c11 -Os -Wall -Wextra -ffunction-sections" +
     (mode == "release" ? " -s" : " -DMINITASK_DIAGNOSTICS");
 var command = quote(gcc) + " " + flags + " -o " + quote(output) +
     " src\\minitask.c " + quote(iconObject) +
-    " -lkernel32 -luser32 -lshell32 -lgdi32 -ladvapi32 -lpowrprof";
+    " -lkernel32 -luser32 -lshell32 -lgdi32 -ladvapi32 -lsetupapi";
 WScript.Echo(command);
 var compiler = shell.Exec(command);
 var errors = compiler.StdErr.ReadAll();

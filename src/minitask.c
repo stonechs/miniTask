@@ -5,7 +5,9 @@
 #include <windows.h>
 #include <shellapi.h>
 #include <tlhelp32.h>
-#include <powrprof.h>
+#include <setupapi.h>
+#include <winioctl.h>
+#include <poclass.h>
 
 #define MINI_TASK_ICON_RESOURCE 101
 
@@ -234,20 +236,157 @@ static void update_tray(unsigned level)
     shown_high_load = high_load;
 }
 
+#define BATTERY_DEVICE_LIMIT 8
+typedef struct {
+    HANDLE handle;
+    ULONG tag;
+    BOOL rate_is_relative;
+} BatteryDevice;
+static BatteryDevice battery_devices[BATTERY_DEVICE_LIMIT];
+static unsigned battery_device_count;
+static ULONGLONG last_battery_enumeration;
+static const GUID battery_interface_guid = {
+    0x72631e54, 0x78a4, 0x11d0, { 0xbc, 0xf7, 0x00, 0xaa, 0x00, 0xb7, 0xb3, 0x2a }
+};
+
+static void close_battery_devices(void)
+{
+    for (unsigned i = 0; i < battery_device_count; ++i) {
+        if (battery_devices[i].handle != INVALID_HANDLE_VALUE)
+            CloseHandle(battery_devices[i].handle);
+        battery_devices[i].handle = INVALID_HANDLE_VALUE;
+        battery_devices[i].tag = BATTERY_TAG_INVALID;
+    }
+    battery_device_count = 0;
+}
+
+static void enumerate_battery_devices(void)
+{
+    last_battery_enumeration = GetTickCount64();
+    close_battery_devices();
+    HDEVINFO devices = SetupDiGetClassDevsW(&battery_interface_guid, NULL, NULL,
+                                            DIGCF_PRESENT | DIGCF_DEVICEINTERFACE);
+    if (devices == INVALID_HANDLE_VALUE)
+        return;
+
+    for (DWORD index = 0; index < BATTERY_DEVICE_LIMIT; ++index) {
+        SP_DEVICE_INTERFACE_DATA interface_data = { 0 };
+        interface_data.cbSize = sizeof(interface_data);
+        if (!SetupDiEnumDeviceInterfaces(devices, NULL, &battery_interface_guid,
+                                         index, &interface_data))
+            break;
+        union {
+            ULONG_PTR alignment;
+            BYTE bytes[1024];
+        } detail_buffer;
+        SP_DEVICE_INTERFACE_DETAIL_DATA_W *detail =
+            (SP_DEVICE_INTERFACE_DETAIL_DATA_W *)detail_buffer.bytes;
+        detail->cbSize = sizeof(*detail);
+        if (!SetupDiGetDeviceInterfaceDetailW(devices, &interface_data, detail,
+                                              sizeof(detail_buffer.bytes), NULL, NULL))
+            continue;
+        HANDLE handle = CreateFileW(detail->DevicePath, GENERIC_READ | GENERIC_WRITE,
+                                    FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
+                                    OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+        if (handle == INVALID_HANDLE_VALUE)
+            continue;
+
+        BATTERY_WAIT_STATUS wait = { 0 };
+        ULONG tag = BATTERY_TAG_INVALID;
+        DWORD returned = 0;
+        if (!DeviceIoControl(handle, IOCTL_BATTERY_QUERY_TAG, &wait, sizeof(wait),
+                             &tag, sizeof(tag), &returned, NULL) ||
+            tag == BATTERY_TAG_INVALID) {
+            CloseHandle(handle);
+            continue;
+        }
+        BATTERY_QUERY_INFORMATION query = { tag, BatteryInformation, 0 };
+        BATTERY_INFORMATION information;
+        if (!DeviceIoControl(handle, IOCTL_BATTERY_QUERY_INFORMATION, &query,
+                             sizeof(query), &information, sizeof(information),
+                             &returned, NULL) ||
+            !(information.Capabilities & BATTERY_SYSTEM_BATTERY) ||
+            (information.Capabilities & BATTERY_IS_SHORT_TERM)) {
+            CloseHandle(handle);
+            continue;
+        }
+
+        BatteryDevice *device = &battery_devices[battery_device_count++];
+        device->handle = handle;
+        device->tag = tag;
+        device->rate_is_relative =
+            (information.Capabilities & BATTERY_CAPACITY_RELATIVE) != 0;
+    }
+    SetupDiDestroyDeviceInfoList(devices);
+}
+
 static BOOL sample_battery(LONG *power_mw)
 {
-    SYSTEM_BATTERY_STATE state;
-    LONG status = CallNtPowerInformation(SystemBatteryState, NULL, 0,
-                                          &state, sizeof(state));
-    if (status < 0 || !state.BatteryPresent)
-        return FALSE;
+    ULONGLONG now = GetTickCount64();
+    if (!battery_device_count &&
+        (!last_battery_enumeration || now - last_battery_enumeration >= 5000))
+        enumerate_battery_devices();
 
-    LONG rate = (LONG)state.Rate;
-    if (rate == -1 || (state.Charging && state.Discharging) ||
-        (state.Charging && rate <= 0) || (state.Discharging && rate >= 0) ||
-        (!state.Charging && !state.Discharging && rate != 0))
+    LONG total_rate = 0;
+    unsigned valid_count = 0;
+    BOOL refresh_devices = FALSE;
+    for (unsigned i = 0; i < battery_device_count; ++i) {
+        BatteryDevice *device = &battery_devices[i];
+        BATTERY_WAIT_STATUS wait = { 0 };
+        ULONG tag = BATTERY_TAG_INVALID;
+        DWORD returned = 0;
+        if (!DeviceIoControl(device->handle, IOCTL_BATTERY_QUERY_TAG,
+                             &wait, sizeof(wait), &tag, sizeof(tag),
+                             &returned, NULL) || tag == BATTERY_TAG_INVALID) {
+            refresh_devices = TRUE;
+            continue;
+        }
+        if (tag != device->tag) {
+            BATTERY_QUERY_INFORMATION query = { tag,
+                                                BatteryInformation, 0 };
+            BATTERY_INFORMATION information;
+            if (!DeviceIoControl(device->handle, IOCTL_BATTERY_QUERY_INFORMATION,
+                                 &query, sizeof(query), &information,
+                                 sizeof(information), &returned, NULL) ||
+                !(information.Capabilities & BATTERY_SYSTEM_BATTERY) ||
+                (information.Capabilities & BATTERY_IS_SHORT_TERM)) {
+                refresh_devices = TRUE;
+                continue;
+            }
+            device->tag = tag;
+            device->rate_is_relative =
+                (information.Capabilities & BATTERY_CAPACITY_RELATIVE) != 0;
+        }
+        if (device->rate_is_relative)
+            continue;
+
+        wait.BatteryTag = device->tag;
+        wait.Timeout = 0;
+        BATTERY_STATUS status;
+        if (!DeviceIoControl(device->handle, IOCTL_BATTERY_QUERY_STATUS,
+                             &wait, sizeof(wait), &status, sizeof(status),
+                             &returned, NULL) ||
+            status.Rate == (LONG)BATTERY_UNKNOWN_RATE) {
+            refresh_devices = TRUE;
+            continue;
+        }
+        BOOL charging = (status.PowerState & BATTERY_CHARGING) != 0;
+        BOOL discharging = (status.PowerState & BATTERY_DISCHARGING) != 0;
+        if ((charging && (discharging || status.Rate <= 0)) ||
+            (discharging && status.Rate >= 0) ||
+            (!charging && !discharging && status.Rate != 0))
+            continue;
+        total_rate += status.Rate;
+        ++valid_count;
+    }
+    if (refresh_devices) {
+        close_battery_devices();
+        last_battery_enumeration = now > 5000 ? now - 5000 : 1;
         return FALSE;
-    *power_mw = rate;
+    }
+    if (!valid_count)
+        return FALSE;
+    *power_mw = total_rate;
     return TRUE;
 }
 
@@ -807,6 +946,7 @@ static LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam, LP
         if (icon)
             DestroyIcon(icon);
         close_log();
+        close_battery_devices();
         set_rank(FALSE);
         if (history_window)
             DestroyWindow(history_window);
