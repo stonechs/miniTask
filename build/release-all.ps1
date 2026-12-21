@@ -1,5 +1,5 @@
 param(
-    [string]$Version = 'V1.2-dev',
+    [string]$Version = 'V1.3',
     [string]$GccPath = 'gcc',
     [string]$ClangClPath = 'clang-cl',
     [string]$CrinklerPath = 'D:\2026work\smolnes_v1X\tools\crinkler\Win32\Crinkler.exe',

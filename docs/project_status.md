@@ -1,6 +1,6 @@
 # 项目状态
 
-日期：2026-12-13。正式发布版本 V1.2；目标平台 Windows x86/x64。V1.2 源码、标签、GitHub Release 和四种二进制资产均已发布。
+当前版本 V1.3，目标平台 Windows x86/x64。V1.3 已生成本地快照并准备提交。V1.2 已发布至 GitHub。
 
 统一发布脚本 `build/release-all.ps1` 一次构建四种交付文件：x86 普通版、x64 普通版、x86 Crinkler 版、x64 UPX 版。现有单架构调试构建仍由 `build/jscript/build.js` 提供。Crinkler x86 版需要 SSE4.2。
 
@@ -35,3 +35,5 @@ V1.1 验证通过：x86 普通版 12,800 B；x64 普通版 14,336 B；x86 Crinkl
 2026-12-13 电池瞬态逻辑修正：AC 状态在电池采样前后都检查；超过 ±200 W 的读数最多过滤 2 秒，并用最近正常读数替代显示、绘图和记录；读数恢复正常时立即显示新值，持续高读数 2 秒后放行。最新构建：x86 19,456 B、x64 19,456 B、x86 Crinkler 8,164 B、x64 UPX 10,752 B。
 
 2026-12-13 发布 V1.2：提交 `05b594f`，标签 `V1.2`；GitHub Release https://github.com/stonechs/miniTask/releases/tag/V1.2。发布包含 x86、x64、x86 Crinkler、x64 UPX 四个 EXE 和 SHA-256 清单；远端资产大小及 GitHub SHA-256 digest 与本地 `dist/V1.2/` 匹配。
+
+V1.3 使用程序绘制实时托盘提示，按鼠标屏幕坐标定位，允许覆盖任务栏。四种构建和 UPX 自检通过，大小分别为 x86 20,992 B、x64 21,504 B、x86 Crinkler 8,578 B、x64 UPX 11,776 B。悬停效果待桌面实测。

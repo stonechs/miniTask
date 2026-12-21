@@ -43,6 +43,8 @@ static const WCHAR class_name[] = L"miniTask.Tray";
 static const WCHAR history_class[] = L"miniTask.History";
 #endif
 static NOTIFYICONDATAW tray;
+static HWND tooltip_window;
+static const WCHAR tooltip_class[] = L"miniTask.LiveTooltip";
 static HICON icon;
 static BOOL tray_added;
 static BOOL shown_high_load;
@@ -71,6 +73,81 @@ static SYSTEMTIME peak_time;
 static WCHAR peak_name[64];
 static WCHAR top_name[64];
 static unsigned top_percent;
+
+static LRESULT CALLBACK tooltip_proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
+{
+    if (message == WM_MOUSEACTIVATE)
+        return MA_NOACTIVATE;
+    if (message == WM_NCHITTEST)
+        return HTTRANSPARENT;
+    if (message == WM_PAINT) {
+        PAINTSTRUCT paint;
+        HDC dc = BeginPaint(window, &paint);
+        RECT rect;
+        GetClientRect(window, &rect);
+        FillRect(dc, &rect, (HBRUSH)(COLOR_INFOBK + 1));
+        SetTextColor(dc, GetSysColor(COLOR_INFOTEXT));
+        SetBkMode(dc, TRANSPARENT);
+        SelectObject(dc, GetStockObject(DEFAULT_GUI_FONT));
+        rect.left += 8;
+        rect.right -= 8;
+        DrawTextW(dc, tray.szTip, -1, &rect, DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
+        EndPaint(window, &paint);
+        return 0;
+    }
+    return DefWindowProcW(window, message, wparam, lparam);
+}
+
+static void refresh_live_tooltip(void)
+{
+    if (!tooltip_window)
+        return;
+    HDC dc = GetDC(tooltip_window);
+    if (!dc)
+        return;
+    HGDIOBJ previous = SelectObject(dc, GetStockObject(DEFAULT_GUI_FONT));
+    SIZE size = { 0 };
+    GetTextExtentPoint32W(dc, tray.szTip, lstrlenW(tray.szTip), &size);
+    SelectObject(dc, previous);
+    ReleaseDC(tooltip_window, dc);
+    POINT cursor;
+    if (!GetCursorPos(&cursor))
+        return;
+    HMONITOR monitor = MonitorFromPoint(cursor, MONITOR_DEFAULTTONEAREST);
+    MONITORINFO info = { 0 };
+    info.cbSize = sizeof(info);
+    if (!GetMonitorInfoW(monitor, &info))
+        return;
+    int width = size.cx + 16, height = size.cy + 10;
+    if (width > info.rcMonitor.right - info.rcMonitor.left)
+        width = info.rcMonitor.right - info.rcMonitor.left;
+    int x = cursor.x + 12;
+    if (x + width > info.rcMonitor.right) x = cursor.x - width - 12;
+    if (x < info.rcMonitor.left) x = info.rcMonitor.left;
+    int y = cursor.y - height / 2;
+    if (y < info.rcMonitor.top) y = info.rcMonitor.top;
+    if (y + height > info.rcMonitor.bottom) y = info.rcMonitor.bottom - height;
+    SetWindowPos(tooltip_window, HWND_TOPMOST, x, y, width, height, SWP_NOACTIVATE);
+    InvalidateRect(tooltip_window, NULL, TRUE);
+}
+
+static void show_live_tooltip(void)
+{
+    if (!tooltip_window)
+        tooltip_window = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+            tooltip_class, L"", WS_POPUP | WS_BORDER, 0, 0, 1, 1,
+            NULL, NULL, GetModuleHandleW(NULL), NULL);
+    if (tooltip_window) {
+        refresh_live_tooltip();
+        ShowWindow(tooltip_window, SW_SHOWNOACTIVATE);
+    }
+}
+
+static void hide_live_tooltip(void)
+{
+    if (tooltip_window)
+        ShowWindow(tooltip_window, SW_HIDE);
+}
 
 typedef struct {
     DWORD pid;
@@ -305,6 +382,7 @@ static void update_tray(unsigned level)
     shown_level = level;
     shown_cpu_percent = cpu_percent;
     shown_high_load = high_load;
+    refresh_live_tooltip();
 }
 
 #define BATTERY_DEVICE_LIMIT 8
@@ -1076,7 +1154,11 @@ static LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam, LP
         }
         return TRUE;
     case TRAY_EVENT:
-        if (LOWORD(lparam) == WM_MOUSEMOVE) {
+        if (LOWORD(lparam) == NIN_POPUPOPEN) {
+            show_live_tooltip();
+        } else if (LOWORD(lparam) == NIN_POPUPCLOSE) {
+            hide_live_tooltip();
+        } else if (LOWORD(lparam) == WM_MOUSEMOVE) {
             ULONGLONG now = GetTickCount64();
             if (now - last_battery_sample_tick >= SAMPLE_MS) {
                 refresh_battery_state();
@@ -1103,6 +1185,8 @@ static LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam, LP
 #endif
     case WM_DESTROY:
         KillTimer(window, SAMPLE_TIMER);
+        if (tooltip_window)
+            DestroyWindow(tooltip_window);
         if (tray_added)
             Shell_NotifyIconW(NIM_DELETE, &tray);
         if (icon)
@@ -1138,6 +1222,8 @@ static DWORD run(void)
     WNDCLASSW cls = { 0, window_proc, 0, 0, instance, NULL, NULL, NULL, NULL, class_name };
     WNDCLASSW history_cls = { 0, history_proc, 0, 0, instance, NULL, NULL,
                               (HBRUSH)(COLOR_WINDOW + 1), NULL, history_class };
+    WNDCLASSW tooltip_cls = { 0, tooltip_proc, 0, 0, instance, NULL, NULL,
+                              NULL, NULL, tooltip_class };
     HICON app_icon = (HICON)LoadImageW(instance,
         MAKEINTRESOURCEW(MINI_TASK_ICON_RESOURCE), IMAGE_ICON, 32, 32,
         LR_DEFAULTCOLOR | LR_SHARED);
@@ -1157,6 +1243,8 @@ static DWORD run(void)
         goto done;
     if (!RegisterClassW(&history_cls))
         goto done;
+    if (!RegisterClassW(&tooltip_cls))
+        goto done;
 #ifndef MINITASK_VALIDATION_INSTANCE
     DWORD setting;
     load_startup();
@@ -1175,7 +1263,7 @@ static DWORD run(void)
     tray.cbSize = sizeof(tray);
     tray.hWnd = window;
     tray.uID = 1; /* Nonzero to distinguish version 4 callbacks. */
-    tray.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP | NIF_SHOWTIP;
+    tray.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
     tray.uCallbackMessage = TRAY_EVENT;
     lstrcpyW(tray.szTip, L"miniTask - CPU");
     update_tray(0);
